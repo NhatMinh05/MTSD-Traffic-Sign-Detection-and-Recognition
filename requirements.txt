@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+ultralytics
+sahi
+transformers
+opencv-python
+torch
+torchvision
+einops
+pillow
+python-multipart
+jinja2

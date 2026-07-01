@@ -1,0 +1,29 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches and logs
+.pytest_cache/
+.ipynb_checkpoints/
+*.log
+
+# Web App temporary files (Avoid uploading processed images/videos)
+static/temp/*
+!static/temp/.gitkeep
+
+# Dataset downloads (Avoid uploading 1.5GB of images to GitHub)
+vietnam_dataset/
+
+# YOLO training weight files and runs (Avoid uploading large checkpoint files >50MB)
+*.pt
+runs/
+runs_vietnam/
+
+# Environments
+.venv/
+env/
+venv/
+ENV/
+.vscode/
+.idea/

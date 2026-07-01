@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MTSD: Traffic Sign Analyzer (YOLOv11 + SAHI + Florence-2)</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <!-- Phosphor Icons for high-end look -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar / Control Panel -->
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <div class="logo-area">
+                    <i class="ph ph-shield-warning logo-icon"></i>
+                    <div class="logo-text">
+                        <h1>MTSD</h1>
+                        <span>TRAFFIC SIGN ANALYZER</span>
+                    </div>
+                </div>
+                <p class="project-tagline">Real-time Traffic Sign Detection & VLM OCR Pipeline</p>
+            </div>
+
+            <div class="sidebar-content">
+                <!-- Media Source Panel -->
+                <div class="control-group">
+                    <label class="control-label">Media Input</label>
+                    <div id="upload-panel" class="source-panel">
+                        <div id="dropzone" class="dropzone">
+                            <input type="file" id="file-input" accept="image/*,video/*" hidden>
+                            <i class="ph ph-cloud-arrow-up upload-icon"></i>
+                            <span class="upload-title">Drag & drop files here</span>
+                            <span class="upload-sub">Supports JPG, PNG, MP4, AVI</span>
+                            <button type="button" id="browse-btn" class="secondary-btn">Browse Files</button>
+                        </div>
+                        <div id="file-info" class="file-info-badge hidden">
+                            <i class="ph ph-file-text"></i>
+                            <span id="file-name">filename.jpg</span>
+                            <button type="button" id="clear-file-btn"><i class="ph ph-x-circle"></i></button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Parameters Section -->
+                <div class="control-group">
+                    <label class="control-label">Inference Settings</label>
+                    
+                    <!-- YOLO Model Selection -->
+                    <div class="param-row select-row" style="margin-bottom: 1rem;">
+                        <div class="param-info">
+                            <span class="param-title" style="display: block; font-weight: 500; font-size: 0.9rem; color: var(--text-primary); margin-bottom: 4px;">YOLO Detection Model</span>
+                            <span class="param-desc" style="display: block; font-size: 0.75rem; color: var(--text-secondary);">Select model size/version</span>
+                        </div>
+                        <select id="model-select" class="custom-select" style="width: 100%; background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-primary); padding: 8px 12px; border-radius: 6px; font-size: 0.85rem; outline: none; margin-top: 8px; cursor: pointer;">
+                            <option value="yolov11n" selected>YOLOv11 Nano (Fast)</option>
+                            <option value="yolov10s">YOLOv10 Small (Accurate)</option>
+                            <option value="yolov8n">YOLOv8 Nano</option>
+                        </select>
+                    </div>
+
+                    <!-- OCR Toggle -->
+                    <div class="param-row toggle-row" style="margin-bottom: 1rem;">
+                        <div class="param-info">
+                            <span class="param-title">Extract Text (VLM OCR)</span>
+                            <span class="param-desc">Run VLM to transcribe text (Slow on CPU)</span>
+                        </div>
+                        <label class="switch">
+                            <input type="checkbox" id="ocr-toggle" checked>
+                            <span class="slider round"></span>
+                        </label>
+                    </div>
+
+                    <!-- SAHI Toggle -->
+                    <div class="param-row toggle-row">
+                        <div class="param-info">
+                            <span class="param-title">Super-Resolution (SAHI)</span>
+                            <span class="param-desc">Sliced inference for small signs</span>
+                        </div>
+                        <label class="switch">
+                            <input type="checkbox" id="sahi-toggle">
+                            <span class="slider round"></span>
+                        </label>
+                    </div>
+
+                    <!-- Confidence Slider -->
+                    <div class="param-row range-row">
+                        <div class="range-header">
+                            <span class="param-title">Confidence Threshold</span>
+                            <span id="conf-val" class="param-value">0.25</span>
+                        </div>
+                        <input type="range" id="conf-slider" min="0.1" max="1.0" step="0.05" value="0.25" class="range-slider">
+                    </div>
+
+                    <!-- Overlap Ratio Slider -->
+                    <div class="param-row range-row" id="overlap-group" style="opacity: 0.5; pointer-events: none;">
+                        <div class="range-header">
+                            <span class="param-title">SAHI Overlap Ratio</span>
+                            <span id="overlap-val" class="param-value">0.20</span>
+                        </div>
+                        <input type="range" id="overlap-slider" min="0.1" max="0.5" step="0.05" value="0.20" class="range-slider">
+                    </div>
+                </div>
+
+                <!-- Action Button -->
+                <button type="button" id="process-btn" class="primary-btn" disabled>
+                    <i class="ph ph-play-circle"></i> Run Pipeline
+                </button>
+            </div>
+
+            <div class="sidebar-footer">
+                <div class="status-indicator">
+                    <span class="status-dot online"></span>
+                    <span>FastAPI Core: Active</span>
+                </div>
+                <span class="version-tag">v1.2.0</span>
+            </div>
+        </aside>
+
+        <!-- Main Workspace -->
+        <main class="workspace">
+            <header class="workspace-header">
+                <div class="title-section">
+                    <h2>Workspace Analysis</h2>
+                    <p>Comparison and analytical results for Traffic Sign Detection & OCR transcription</p>
+                </div>
+                <!-- Stats Board -->
+                <div class="stats-board">
+                    <div class="stat-card">
+                        <span class="stat-label">Objects Found</span>
+                        <span id="stat-count" class="stat-value">-</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Inference Time</span>
+                        <span id="stat-time" class="stat-value">-</span>
+                    </div>
+                    <div class="stat-card">
+                        <span class="stat-label">Engine Pipeline</span>
+                        <span id="stat-engine" class="stat-value">YOLOv11</span>
+                    </div>
+                </div>
+            </header>
+
+            <!-- Video Progress Bar (Inside workspace) -->
+            <div id="progress-container" class="progress-container hidden">
+                <div class="progress-info">
+                    <span><i class="ph ph-spinner spinner-icon"></i> Processing Video Frame-by-Frame...</span>
+                    <span id="progress-percent">0%</span>
+                </div>
+                <div class="progress-track">
+                    <div id="progress-bar" class="progress-fill" style="width: 0%;"></div>
+                </div>
+            </div>
+
+            <!-- Workspace Viewports (Side-by-Side) -->
+            <div class="viewport-grid">
+                <!-- Left: Input Viewport -->
+                <div class="viewport-card">
+                    <div class="viewport-header">
+                        <span>Original Media</span>
+                        <i class="ph ph-video-camera"></i>
+                    </div>
+                    <div class="viewport-content" id="input-viewport">
+                        <div class="viewport-placeholder">
+                            <i class="ph ph-image-square placeholder-icon"></i>
+                            <p>Upload a source image or video to begin analysis</p>
+                        </div>
+                        <!-- Elements populated dynamically -->
+                        <img id="input-img" class="hidden" src="" alt="Input Image">
+                        <video id="input-video" class="hidden" controls src=""></video>
+                    </div>
+                </div>
+
+                <!-- Right: Output Viewport -->
+                <div class="viewport-card highlight-card">
+                    <div class="viewport-header">
+                        <span>Processed Result</span>
+                        <i class="ph ph-sparkle"></i>
+                    </div>
+                    <div class="viewport-content" id="output-viewport">
+                        <div class="viewport-placeholder">
+                            <i class="ph ph-scan placeholder-icon"></i>
+                            <p>Results will be overlayed here after execution</p>
+                        </div>
+                        <!-- Elements populated dynamically -->
+                        <img id="output-img" class="hidden" src="" alt="Output Image">
+                        <video id="output-video" class="hidden" controls src=""></video>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Download / Action Panel -->
+            <div id="action-panel" class="action-panel hidden">
+                <div class="action-message">
+                    <i class="ph ph-check-circle success-icon"></i>
+                    <span>Inference successfully finished. Review the results above.</span>
+                </div>
+                <button type="button" id="download-btn" class="accent-btn">
+                    <i class="ph ph-download-simple"></i> Download Processed Media
+                </button>
+            </div>
+
+            <!-- Detections Table Section -->
+            <section class="detections-table-section">
+                <div class="table-section-header">
+                    <h3><i class="ph ph-list-bullets"></i> Detection Logs</h3>
+                    <span id="table-count" class="badge">0 signs</span>
+                </div>
+                <div class="table-wrapper">
+                    <table class="detections-table">
+                        <thead>
+                            <tr>
+                                <th>Class Name</th>
+                                <th>Category</th>
+                                <th>Confidence</th>
+                                <th>OCR Transcription</th>
+                            </tr>
+                        </thead>
+                        <tbody id="detections-tbody">
+                            <tr class="empty-row">
+                                <td colspan="4">No traffic signs detected yet. Run the pipeline to display logs.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+    </div>
+    
+    <!-- Link the JavaScript file -->
+    <script src="/static/app.js"></script>
+</body>
+</html>
