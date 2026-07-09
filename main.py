@@ -1,11 +1,14 @@
 import os
 import time
 import uuid
+import json
+import asyncio
+import base64
 import cv2
 import numpy as np
 import torch
 import shutil
-from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -33,9 +36,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount static directory
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
 # Jinja2 templates
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 
@@ -43,9 +43,79 @@ templates = Jinja2Templates(directory=TEMPLATES_DIR)
 YOLO_PATHS = {
     "yolov11n": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt",
     "yolov10s": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov10s.pt",
-    "yolov8n": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov8n.pt"
+    "yolov8n": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov8n.pt",
+    "yolov11n_vietnam": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\vietnam_finetune\best_finetunevn.pt"
 }
 FLORENCE_MODEL_PATH = "microsoft/Florence-2-base"  # Configurable target path
+
+# Vietnam Traffic Sign class names mapping (56 classes)
+VIETNAM_SIGN_NAMES = {
+    'DP-135': 'Biển phụ khoảng cách',
+    'P-102': 'Cấm đi ngược chiều',
+    'P-103a': 'Cấm ô tô',
+    'P-103b': 'Cấm ô tô rẽ trái',
+    'P-103c': 'Cấm ô tô rẽ phải',
+    'P-104': 'Cấm mô tô',
+    'P-106a': 'Cấm xe tải',
+    'P-106b': 'Cấm xe tải trên N tấn',
+    'P-107a': 'Cấm xe khách và xe tải',
+    'P-112': 'Cấm người đi bộ',
+    'P-115': 'Cấm xe đạp',
+    'P-117': 'Cấm xe máy kéo',
+    'P-123a': 'Cấm rẽ trái',
+    'P-123b': 'Cấm rẽ phải',
+    'P-124a': 'Cấm quay xe',
+    'P-124b': 'Cấm quay đầu bên trái',
+    'P-124c': 'Cấm quay đầu bên phải',
+    'P-127': 'Tốc độ tối đa cho phép',
+    'P-128': 'Cấm bóp còi',
+    'P-130': 'Cấm dừng và đỗ xe',
+    'P-131a': 'Cấm đỗ xe',
+    'P-137': 'Cấm rẽ trái và quay đầu',
+    'P-245a': 'Hết cấm',
+    'R-301c': 'Hướng phải đi bên phải',
+    'R-301d': 'Hướng phải đi bên trái',
+    'R-301e': 'Hướng phải đi thẳng',
+    'R-302a': 'Đi vòng sang phải',
+    'R-302b': 'Đi vòng sang trái',
+    'R-303': 'Nơi giao nhau chạy theo vòng xuyến',
+    'R-407a': 'Đường một chiều',
+    'R-409': 'Chỗ quay xe',
+    'R-425': 'Bệnh viện',
+    'R-434': 'Trạm xăng dầu',
+    'S-509a': 'Biển chỉ dẫn',
+    'W-201a': 'Chỗ ngoặt nguy hiểm bên trái',
+    'W-201b': 'Chỗ ngoặt nguy hiểm bên phải',
+    'W-202a': 'Nhiều chỗ ngoặt liên tiếp bên trái',
+    'W-202b': 'Nhiều chỗ ngoặt liên tiếp bên phải',
+    'W-203b': 'Đường bị thu hẹp bên trái',
+    'W-203c': 'Đường bị thu hẹp bên phải',
+    'W-205a': 'Đường giao nhau',
+    'W-205b': 'Giao nhau với đường không ưu tiên',
+    'W-205d': 'Giao nhau với đường không ưu tiên (phải)',
+    'W-207a': 'Giao nhau với đường sắt có rào chắn',
+    'W-207b': 'Giao nhau với đường sắt không rào chắn',
+    'W-207c': 'Giao nhau với đường sắt nhiều đường ray',
+    'W-208': 'Giao nhau có tín hiệu đèn',
+    'W-209': 'Đường người đi bộ cắt ngang',
+    'W-210': 'Trẻ em',
+    'W-219': 'Dốc xuống nguy hiểm',
+    'W-224': 'Đường trơn',
+    'W-225': 'Đá lở',
+    'W-227': 'Vách đá nguy hiểm',
+    'W-233': 'Nguy hiểm khác',
+    'W-235': 'Đường đôi',
+    'W-245a': 'Đoạn đường hay xảy ra tai nạn'
+}
+
+# Vietnam sign category mapping
+VIETNAM_SIGN_CATEGORIES = {
+    'P': 'Biển báo cấm',
+    'W': 'Biển cảnh báo nguy hiểm',
+    'R': 'Biển hiệu lệnh',
+    'S': 'Biển chỉ dẫn',
+    'DP': 'Biển phụ'
+}
 
 # Global variables for models
 loaded_yolo_models = {}
@@ -58,6 +128,9 @@ print(f"[SYSTEM] Hardware acceleration device selected: {device.upper()}")
 
 # Status flags for runtime modes
 florence_loaded = False
+
+# Video stream storage (task_id -> file_path)
+stream_video_files = {}
 
 from ultralytics import YOLO
 
@@ -131,9 +204,6 @@ try:
 except Exception as e:
     print(f"[WARNING] SAHI library import failed: {e}. SAHI will be bypassed or mocked.")
 
-# Progress tracker for video tasks
-video_tasks = {}
-
 def get_mock_ocr_text(class_name: str) -> str:
     """Fallback generator for OCR text depending on class label."""
     lower_name = class_name.lower()
@@ -185,12 +255,14 @@ def mock_detection(img_shape) -> list:
             "bbox": [int(w * 0.15), int(h * 0.25), int(w * 0.35), int(h * 0.45)],
             "confidence": 0.94,
             "class_name": "Speed Limit 50",
+            "class_name_vi": "Hạn chế tốc độ 50km/h",
             "ocr_text": "50"
         },
         {
             "bbox": [int(w * 0.65), int(h * 0.15), int(w * 0.82), int(h * 0.38)],
             "confidence": 0.89,
             "class_name": "Stop Sign",
+            "class_name_vi": "Dừng lại",
             "ocr_text": "STOP"
         }
     ]
@@ -211,10 +283,13 @@ def predict_standard(img, conf_threshold: float, model_name: str = "yolov11n") -
                 conf = float(box.conf[0].cpu().numpy())
                 cls = int(box.cls[0].cpu().numpy())
                 class_name = model.names[cls]
+                # Add Vietnamese name if available
+                class_name_vi = VIETNAM_SIGN_NAMES.get(class_name, class_name)
                 detections.append({
                     "bbox": [int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])],
                     "confidence": conf,
                     "class_name": class_name,
+                    "class_name_vi": class_name_vi,
                     "ocr_text": None
                 })
         return detections
@@ -261,10 +336,12 @@ def predict_sahi_mode(img_path_or_numpy, conf_threshold: float, overlap_ratio: f
             bbox = object_prediction.bbox.to_xyxy()
             score = object_prediction.score.value
             category_name = object_prediction.category.name
+            class_name_vi = VIETNAM_SIGN_NAMES.get(category_name, category_name)
             detections.append({
                 "bbox": [int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])],
                 "confidence": float(score),
                 "class_name": category_name,
+                "class_name_vi": class_name_vi,
                 "ocr_text": None
             })
         return detections
@@ -272,6 +349,36 @@ def predict_sahi_mode(img_path_or_numpy, conf_threshold: float, overlap_ratio: f
         print(f"[ERROR] SAHI sliced inference failed: {e}. Falling back to standard YOLO.")
         img = img_path_or_numpy if isinstance(img_path_or_numpy, np.ndarray) else cv2.imread(img_path_or_numpy)
         return predict_standard(img, conf_threshold, model_name)
+
+def draw_detections_on_frame(img, detections, use_vietnamese: bool = False) -> np.ndarray:
+    """Draw bounding boxes and labels on frame. Optimized for speed (no OCR)."""
+    h, w = img.shape[:2]
+    
+    for det in detections:
+        xmin, ymin, xmax, ymax = det["bbox"]
+        xmin, ymin = max(0, xmin), max(0, ymin)
+        xmax, ymax = min(w, xmax), min(h, ymax)
+        
+        # Draw Cyan Box
+        cyan_color = (255, 230, 0)  # BGR
+        cv2.rectangle(img, (xmin, ymin), (xmax, ymax), cyan_color, 2)
+        
+        # Label Text
+        label = det.get("class_name_vi", det["class_name"]) if use_vietnamese else det["class_name"]
+        conf = det["confidence"]
+        overlay_text = f"{label} ({conf:.2f})"
+        
+        font = cv2.FONT_HERSHEY_DUPLEX
+        font_scale = 0.5
+        thickness = 1
+        
+        (text_w, text_h), baseline = cv2.getTextSize(overlay_text, font, font_scale, thickness)
+        
+        text_ymin = max(text_h + 10, ymin)
+        cv2.rectangle(img, (xmin, text_ymin - text_h - 10), (xmin + text_w + 10, text_ymin + baseline - 5), cyan_color, -1)
+        cv2.putText(img, overlay_text, (xmin + 5, text_ymin - 5), font, font_scale, (0, 0, 0), thickness, cv2.LINE_AA)
+        
+    return img
 
 def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: bool = False) -> tuple:
     """Performs crop, Florence-2 VLM task on detections, draws bbox overlays and returns result image."""
@@ -329,184 +436,32 @@ def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: b
         
     return img, detections
 
-def get_compatible_video_writer(output_path, fps, width, height):
-    """Fallback-ready video writer configuration."""
-    codecs = [
-        ('avc1', cv2.VideoWriter_fourcc(*'avc1')),
-        ('mp4v', cv2.VideoWriter_fourcc(*'mp4v')),
-        ('MJPG', cv2.VideoWriter_fourcc(*'MJPG'))
-    ]
-    for name, fourcc in codecs:
-        try:
-            writer = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
-            if writer.isOpened():
-                print(f"[SYSTEM] Created VideoWriter successfully with codec: {name.upper()}")
-                return writer
-        except Exception as e:
-            print(f"[WARNING] Failed to open VideoWriter with codec {name}: {e}")
-    raise Exception("[ERROR] No working OpenCV video writer codec found.")
 
-def process_video_background(
-    task_id: str,
-    input_path: str,
-    output_path: str,
-    sahi_enabled: bool,
-    conf_threshold: float,
-    overlap_ratio: float,
-    vlm_mode: str = "<OCR>",
-    model_name: str = "yolov11n",
-    ocr_enabled: bool = False
-):
-    """Processes video frame-by-frame, draws boxes, runs OCR and outputs MP4."""
-    video_tasks[task_id] = {
-        "progress": 0,
-        "status": "processing",
-        "result_url": None,
-        "detections_count": 0,
-        "processing_time": 0.0,
-        "error": None
-    }
-    
-    start_time = time.time()
-    
-    try:
-        cap = cv2.VideoCapture(input_path)
-        if not cap.isOpened():
-            raise Exception("Failed to open input video file.")
-            
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        
-        if total_frames <= 0:
-            total_frames = 1
-            
-        if fps <= 0:
-            fps = 30.0
-            
-        print(f"[SYSTEM] Video Task {task_id} details: {width}x{height} @ {fps} FPS | Frames: {total_frames} | Model: {model_name}")
-        
-        writer = get_compatible_video_writer(output_path, fps, width, height)
-        
-        frame_idx = 0
-        total_detections_found = 0
-        processed_frame = None
-        
-        # Lưu trữ các lớp biển báo xuất hiện trong video để chạy OCR cuối kỳ
-        unique_detections_tracker = {}
-        
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-                
-            # Tối ưu hóa: Chạy suy luận YOLO mỗi 2 khung hình, khung xen kẽ dùng lại kết quả vẽ trước đó để tăng tốc gấp đôi!
-            if frame_idx % 2 == 0 or processed_frame is None:
-                # Perform inference on frame
-                if sahi_enabled:
-                    # SAHI supports passing frame directly (in RGB)
-                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    detections = predict_sahi_mode(frame_rgb, conf_threshold, overlap_ratio, model_name)
-                else:
-                    detections = predict_standard(frame, conf_threshold, model_name)
-                    
-                total_detections_found += len(detections)
-                
-                # Trích xuất và theo dõi Keyframe của các biển báo được phát hiện
-                for det in detections:
-                    class_name = det["class_name"]
-                    conf = det["confidence"]
-                    xmin, ymin, xmax, ymax = det["bbox"]
-                    
-                    if class_name not in unique_detections_tracker:
-                        crop_img = frame[ymin:ymax, xmin:xmax]
-                        unique_detections_tracker[class_name] = {
-                            "count": 1,
-                            "max_confidence": conf,
-                            "crop": crop_img.copy() if (crop_img is not None and crop_img.size > 0) else None
-                        }
-                    else:
-                        unique_detections_tracker[class_name]["count"] += 1
-                        if conf > unique_detections_tracker[class_name]["max_confidence"]:
-                            crop_img = frame[ymin:ymax, xmin:xmax]
-                            if crop_img is not None and crop_img.size > 0:
-                                unique_detections_tracker[class_name]["max_confidence"] = conf
-                                unique_detections_tracker[class_name]["crop"] = crop_img.copy()
-                
-                # Luôn truyền skip_ocr=True để loại bỏ hoàn toàn suy luận VLM cực kỳ chậm trên từng khung hình
-                processed_frame, _ = process_image_and_draw(frame, detections, vlm_mode, skip_ocr=True)
-            
-            # Write out frame
-            writer.write(processed_frame)
-            
-            frame_idx += 1
-            progress_pct = int((frame_idx / total_frames) * 100)
-            video_tasks[task_id]["progress"] = min(progress_pct, 99)  # Keep 100 for completed state
-            
-        cap.release()
-        writer.release()
-        
-        # Khởi chạy Florence-2 OCR trên Keyframe rõ nét nhất của các lớp phát hiện được (sau khi video đã được xử lý xong)
-        keyframe_ocr_results = {}
-        if ocr_enabled and len(unique_detections_tracker) > 0:
-            print(f"[SYSTEM] Running keyframe-based VLM OCR for {len(unique_detections_tracker)} unique classes...")
-            text_keywords = ["speed", "limit", "parking", "stop", "zone", "information", "direction", "other-sign", "destination", "route", "complementary", "guide"]
-            for class_name, info in unique_detections_tracker.items():
-                if any(kw in class_name.lower() for kw in text_keywords) and info["crop"] is not None:
-                    try:
-                        ocr_text = run_florence_ocr(info["crop"], vlm_mode)
-                        if not ocr_text:
-                            ocr_text = get_mock_ocr_text(class_name)
-                        keyframe_ocr_results[class_name] = ocr_text
-                        print(f"  -> Class '{class_name}': OCR = '{ocr_text}'")
-                    except Exception as e:
-                        print(f"[WARNING] Keyframe OCR failed for {class_name}: {e}")
-                        keyframe_ocr_results[class_name] = ""
-                else:
-                    keyframe_ocr_results[class_name] = ""
-
-        # Gom nhóm kết quả danh sách các biển báo độc nhất để hiển thị ra bảng logs ở frontend
-        final_unique_detections = []
-        for class_name, info in unique_detections_tracker.items():
-            final_unique_detections.append({
-                "class_name": class_name,
-                "confidence": info["max_confidence"],
-                "ocr_text": keyframe_ocr_results.get(class_name, ""),
-                "count": info["count"]
-            })
-        
-        processing_duration = time.time() - start_time
-        video_tasks[task_id].update({
-            "progress": 100,
-            "status": "completed",
-            "result_url": f"/static/temp/{os.path.basename(output_path)}",
-            "detections_count": total_detections_found,
-            "processing_time": round(processing_duration, 2),
-            "unique_detections": final_unique_detections
-        })
-        print(f"[SYSTEM] Video Task {task_id} completed successfully in {processing_duration:.2f}s")
-        
-    except Exception as e:
-        print(f"[SYSTEM ERROR] Video task {task_id} crashed: {e}")
-        video_tasks[task_id].update({
-            "progress": 0,
-            "status": "failed",
-            "error": str(e)
-        })
-    finally:
-        # Xóa tệp video upload tạm thời để tránh chiếm dụng ổ cứng
-        try:
-            if os.path.exists(input_path):
-                os.remove(input_path)
-                print(f"[SYSTEM] Cleaned up temporary upload video file: {input_path}")
-        except Exception as e:
-            print(f"[WARNING] Failed to remove temp upload video {input_path}: {e}")
+# ============================================================================
+# API ENDPOINTS
+# ============================================================================
 
 @app.get("/", response_class=HTMLResponse)
 async def read_index(request: Request = None):
-    # If Request is not passed in manually, it will be automatically handled
     return templates.TemplateResponse("index.html", {"request": request})
+
+@app.get("/api/available-models")
+async def get_available_models():
+    """Return list of all models and their availability status."""
+    models = []
+    model_display_names = {
+        "yolov11n": "YOLOv11 Nano (MTSD)",
+        "yolov10s": "YOLOv10 Small (MTSD)",
+        "yolov8n": "YOLOv8 Nano (MTSD)",
+        "yolov11n_vietnam": "YOLOv11 Biển báo VN (Fine-tuned)"
+    }
+    for model_id, path in YOLO_PATHS.items():
+        models.append({
+            "id": model_id,
+            "name": model_display_names.get(model_id, model_id),
+            "available": os.path.exists(path)
+        })
+    return JSONResponse({"models": models})
 
 @app.post("/process-image")
 async def process_image(
@@ -531,7 +486,6 @@ async def process_image(
         # Read image with OpenCV
         img = cv2.imread(input_path)
         if img is None:
-            # Clean up immediately on load failure
             try:
                 os.remove(input_path)
             except Exception:
@@ -547,17 +501,16 @@ async def process_image(
         # Process OCR and Draw boxes
         processed_img, final_detections = process_image_and_draw(img, detections, vlm_mode, skip_ocr=(not ocr_enabled))
         
-        # Encode output image directly to Base64 in-memory (no local saving to avoid disk clutter)
+        # Encode output image directly to Base64 in-memory
         is_webcam = (file.filename == "webcam_frame.jpg")
         result_url = ""
         
         if not is_webcam:
-            import base64
             _, encoded_img = cv2.imencode(".png", processed_img)
             base64_str = base64.b64encode(encoded_img).decode("utf-8")
             result_url = f"data:image/png;base64,{base64_str}"
             
-        # Clean up input image to prevent disk space leaks
+        # Clean up input image
         try:
             os.remove(input_path)
         except Exception as e:
@@ -567,7 +520,7 @@ async def process_image(
         
         return JSONResponse({
             "success": True,
-            "original_url": "", # Frontend đã hiển thị qua ObjectURL cục bộ nên không cần lưu tệp gốc
+            "original_url": "",
             "result_url": result_url,
             "processing_time": round(duration, 3),
             "detections": final_detections
@@ -577,61 +530,246 @@ async def process_image(
         print(f"[ERROR] Image endpoint crashed: {e}")
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
-@app.post("/process-video")
-async def process_video(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(...),
-    sahi: bool = Form(False),
-    conf_threshold: float = Form(0.25),
-    overlap_ratio: float = Form(0.2),
-    vlm_mode: str = Form("<OCR>"),
-    model_name: str = Form("yolov11n"),
-    ocr_enabled: bool = Form(False)
-):
+
+@app.post("/upload-video-for-stream")
+async def upload_video_for_stream(file: UploadFile = File(...)):
+    """Upload video file and return a task_id for WebSocket streaming."""
     try:
-        # Save upload video locally
-        file_ext = os.path.splitext(file.filename)[1]
+        file_ext = os.path.splitext(file.filename)[1] if file.filename else ".mp4"
         task_id = str(uuid.uuid4())
-        
-        input_filename = f"video_in_{task_id}{file_ext}"
-        # Sử dụng tên tệp cố định cho video đầu ra để ghi đè, tránh tích tụ rác chiếm dụng ổ cứng
-        output_filename = "processed_video_output.mp4"
-        
+        input_filename = f"video_stream_{task_id}{file_ext}"
         input_path = os.path.join(TEMP_DIR, input_filename)
-        output_path = os.path.join(TEMP_DIR, output_filename)
         
         with open(input_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
-        # Trigger background processing
-        background_tasks.add_task(
-            process_video_background,
-            task_id,
-            input_path,
-            output_path,
-            sahi,
-            conf_threshold,
-            overlap_ratio,
-            vlm_mode,
-            model_name,
-            ocr_enabled
-        )
+        
+        # Store the file path for the WebSocket handler to pick up
+        stream_video_files[task_id] = input_path
         
         return JSONResponse({
             "success": True,
-            "task_id": task_id,
-            "original_url": f"/static/temp/{input_filename}"
+            "task_id": task_id
         })
-        
     except Exception as e:
-        print(f"[ERROR] Video upload crashed: {e}")
+        print(f"[ERROR] Video upload for stream failed: {e}")
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
-@app.get("/video-progress/{task_id}")
-async def get_progress(task_id: str):
-    if task_id not in video_tasks:
-        return JSONResponse({"success": False, "error": "Task not found"}, status_code=404)
-    return JSONResponse(video_tasks[task_id])
+
+@app.websocket("/ws/video-stream/{task_id}")
+async def websocket_video_stream(websocket: WebSocket, task_id: str):
+    """WebSocket endpoint for real-time video streaming with YOLO detection."""
+    await websocket.accept()
+    
+    # Parse query parameters
+    params = websocket.query_params
+    model_name = params.get("model_name", "yolov11n")
+    conf_threshold = float(params.get("conf_threshold", "0.25"))
+    sahi_enabled = params.get("sahi", "false").lower() == "true"
+    overlap_ratio = float(params.get("overlap_ratio", "0.2"))
+    
+    is_vietnam_model = model_name == "yolov11n_vietnam"
+    
+    # Get video file path
+    video_path = stream_video_files.get(task_id)
+    if not video_path or not os.path.exists(video_path):
+        await websocket.send_json({"type": "error", "message": "Video file not found for this task."})
+        await websocket.close()
+        return
+    
+    cap = None
+    stop_requested = False
+    
+    try:
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            await websocket.send_json({"type": "error", "message": "Failed to open video file."})
+            await websocket.close()
+            return
+        
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        
+        if total_frames <= 0:
+            total_frames = 1
+        if fps <= 0:
+            fps = 30.0
+        
+        print(f"[STREAM] Task {task_id}: {width}x{height} @ {fps:.1f} FPS | Frames: {total_frames} | Model: {model_name}")
+        
+        # Send video info
+        await websocket.send_json({
+            "type": "info",
+            "width": width,
+            "height": height,
+            "fps": round(fps, 1),
+            "total_frames": total_frames,
+            "model_name": model_name
+        })
+        
+        frame_idx = 0
+        total_detections = 0
+        start_time = time.time()
+        unique_detections_tracker = {}
+        
+        # Determine frame skip: process every N-th frame for speed
+        # For high FPS videos, skip more frames to maintain near real-time display
+        process_every_n = max(1, int(fps / 15))  # Target ~15 processed frames/sec
+        
+        # Determine if we need to resize for inference (speed boost)
+        max_infer_dim = 640
+        scale_factor = 1.0
+        if max(width, height) > max_infer_dim:
+            scale_factor = max_infer_dim / max(width, height)
+        
+        last_detections = []
+        
+        while cap.isOpened() and not stop_requested:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            
+            # Check for stop message (non-blocking)
+            try:
+                msg = await asyncio.wait_for(websocket.receive_text(), timeout=0.001)
+                data = json.loads(msg)
+                if data.get("action") == "stop":
+                    stop_requested = True
+                    print(f"[STREAM] Task {task_id}: Stop requested by client.")
+                    break
+            except asyncio.TimeoutError:
+                pass
+            except Exception:
+                pass
+            
+            # Run detection on selected frames only
+            if frame_idx % process_every_n == 0:
+                frame_start = time.time()
+                
+                # Resize for faster inference if needed
+                if scale_factor < 1.0:
+                    infer_frame = cv2.resize(frame, (int(width * scale_factor), int(height * scale_factor)))
+                else:
+                    infer_frame = frame
+                
+                if sahi_enabled:
+                    frame_rgb = cv2.cvtColor(infer_frame, cv2.COLOR_BGR2RGB)
+                    detections = predict_sahi_mode(frame_rgb, conf_threshold, overlap_ratio, model_name)
+                else:
+                    detections = predict_standard(infer_frame, conf_threshold, model_name)
+                
+                # Scale bboxes back to original resolution
+                if scale_factor < 1.0:
+                    for det in detections:
+                        det["bbox"] = [int(c / scale_factor) for c in det["bbox"]]
+                
+                last_detections = detections
+                total_detections += len(detections)
+                
+                # Track unique detections
+                for det in detections:
+                    cn = det["class_name"]
+                    if cn not in unique_detections_tracker:
+                        unique_detections_tracker[cn] = {
+                            "count": 1,
+                            "max_confidence": det["confidence"],
+                            "class_name_vi": det.get("class_name_vi", cn)
+                        }
+                    else:
+                        unique_detections_tracker[cn]["count"] += 1
+                        if det["confidence"] > unique_detections_tracker[cn]["max_confidence"]:
+                            unique_detections_tracker[cn]["max_confidence"] = det["confidence"]
+                
+                # Draw detections on frame
+                annotated_frame = draw_detections_on_frame(frame.copy(), detections, use_vietnamese=is_vietnam_model)
+                
+                # Encode frame as JPEG base64
+                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 70]
+                _, jpeg_buffer = cv2.imencode('.jpg', annotated_frame, encode_params)
+                frame_base64 = base64.b64encode(jpeg_buffer).decode('utf-8')
+                
+                # Calculate current FPS
+                frame_duration = time.time() - frame_start
+                current_fps = 1.0 / frame_duration if frame_duration > 0 else 0
+                
+                # Send frame to client
+                await websocket.send_json({
+                    "type": "frame",
+                    "image": f"data:image/jpeg;base64,{frame_base64}",
+                    "detections": [{
+                        "class_name": d["class_name"],
+                        "class_name_vi": d.get("class_name_vi", d["class_name"]),
+                        "confidence": round(d["confidence"], 3),
+                        "bbox": d["bbox"]
+                    } for d in detections],
+                    "frame_idx": frame_idx,
+                    "total_frames": total_frames,
+                    "fps": round(current_fps, 1)
+                })
+                
+                # Small yield to allow stop messages to be processed
+                await asyncio.sleep(0.001)
+            
+            frame_idx += 1
+        
+        # Send completion message
+        processing_time = time.time() - start_time
+        unique_list = []
+        for cn, info in unique_detections_tracker.items():
+            # Determine category
+            if cn.startswith('DP-'):
+                prefix = 'DP'
+            else:
+                prefix = cn.split('-')[0] if '-' in cn else cn
+            category = VIETNAM_SIGN_CATEGORIES.get(prefix, 'Khác')
+            unique_list.append({
+                "class_name": cn,
+                "class_name_vi": info["class_name_vi"],
+                "confidence": round(info["max_confidence"], 3),
+                "count": info["count"],
+                "category": category
+            })
+        
+        await websocket.send_json({
+            "type": "complete",
+            "total_detections": total_detections,
+            "processing_time": round(processing_time, 2),
+            "total_frames_processed": frame_idx,
+            "unique_detections": unique_list,
+            "stopped": stop_requested
+        })
+        
+        print(f"[STREAM] Task {task_id}: Completed in {processing_time:.2f}s | Frames: {frame_idx} | Detections: {total_detections}")
+        
+    except WebSocketDisconnect:
+        print(f"[STREAM] Task {task_id}: Client disconnected.")
+    except Exception as e:
+        print(f"[STREAM ERROR] Task {task_id}: {e}")
+        try:
+            await websocket.send_json({"type": "error", "message": str(e)})
+        except Exception:
+            pass
+    finally:
+        if cap is not None:
+            cap.release()
+        # Clean up temp video file
+        try:
+            if video_path and os.path.exists(video_path):
+                os.remove(video_path)
+                print(f"[STREAM] Cleaned up temp video: {video_path}")
+        except Exception as e:
+            print(f"[WARNING] Failed to remove temp video {video_path}: {e}")
+        # Remove from tracker
+        stream_video_files.pop(task_id, None)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+# Mount static directory AFTER defining all routes to avoid path conflicts
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 if __name__ == "__main__":
     import uvicorn

@@ -32,7 +32,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PRETRAINED_WEIGHTS = r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt"
 
 # Nơi lưu trữ tập dữ liệu tải về
-DATASET_DIR = os.path.join(BASE_DIR, "vietnam_dataset")
+DATASET_DIR = os.path.join(BASE_DIR, "vietnam_dataset", "Vietnam Traffic Sign.yolov11")
 
 def download_dataset_using_roboflow():
     """
