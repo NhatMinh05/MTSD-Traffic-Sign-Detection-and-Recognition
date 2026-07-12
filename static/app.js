@@ -78,7 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateEngineStatus() {
         const modelNameMap = {
             "yolov11n": "YOLOv11",
-            "yolov11n_vietnam": "YOLOv11 VN",
+            "yolov11n_vietnam": "Yolo v11 vn",
             "yolov10s": "YOLOv10s",
             "yolov8n": "YOLOv8"
         };

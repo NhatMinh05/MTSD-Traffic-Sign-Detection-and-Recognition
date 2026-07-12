@@ -450,17 +450,16 @@ async def get_available_models():
     """Return list of all models and their availability status."""
     models = []
     model_display_names = {
-        "yolov11n": "YOLOv11 Nano (MTSD)",
-        "yolov10s": "YOLOv10 Small (MTSD)",
-        "yolov8n": "YOLOv8 Nano (MTSD)",
-        "yolov11n_vietnam": "YOLOv11 Biển báo VN (Fine-tuned)"
+        "yolov11n_vietnam": "Yolo v11 vn"
     }
-    for model_id, path in YOLO_PATHS.items():
-        models.append({
-            "id": model_id,
-            "name": model_display_names.get(model_id, model_id),
-            "available": os.path.exists(path)
-        })
+    for model_id in ["yolov11n_vietnam"]:
+        path = YOLO_PATHS.get(model_id)
+        if path:
+            models.append({
+                "id": model_id,
+                "name": model_display_names[model_id],
+                "available": os.path.exists(path)
+            })
     return JSONResponse({"models": models})
 
 @app.post("/process-image")
@@ -470,7 +469,7 @@ async def process_image(
     conf_threshold: float = Form(0.25),
     overlap_ratio: float = Form(0.2),
     vlm_mode: str = Form("<OCR>"),
-    model_name: str = Form("yolov11n"),
+    model_name: str = Form("yolov11n_vietnam"),
     ocr_enabled: bool = Form(True)
 ):
     start_time = time.time()
