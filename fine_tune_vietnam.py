@@ -28,8 +28,33 @@ from ultralytics import YOLO
 # CẤU HÌNH ĐƯỜNG DẪN HỆ THỐNG
 # ==============================================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# Checkpoint YOLOv11 gốc của bạn để sử dụng làm trọng số pretrained (Transfer Learning)
-PRETRAINED_WEIGHTS = r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt"
+
+# Load .env file manually (dependency-free)
+ENV_PATH = os.path.join(BASE_DIR, ".env")
+if os.path.exists(ENV_PATH):
+    with open(ENV_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                parts = line.strip().split("=", 1)
+                if len(parts) == 2:
+                    os.environ[parts[0].strip()] = parts[1].strip().strip('"').strip("'")
+
+# Pretrained weight configuration (read env first, fallback to relative path, then absolute fallback)
+env_pretrained_path = os.environ.get("YOLO_V11N_PATH")
+if env_pretrained_path:
+    # Check relative
+    abs_pretrained_path = os.path.abspath(os.path.join(BASE_DIR, env_pretrained_path)) if not os.path.isabs(env_pretrained_path) else env_pretrained_path
+else:
+    abs_pretrained_path = os.path.abspath(os.path.join(BASE_DIR, "data/checkpoint/checkpoint_yolo/best_yolov11n.pt"))
+
+if os.path.exists(abs_pretrained_path):
+    PRETRAINED_WEIGHTS = abs_pretrained_path
+else:
+    fallback_path = r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt"
+    if os.path.exists(fallback_path):
+        PRETRAINED_WEIGHTS = fallback_path
+    else:
+        PRETRAINED_WEIGHTS = abs_pretrained_path  # Default rel path, might download yolov11n.pt as fallback in train function
 
 # Nơi lưu trữ tập dữ liệu tải về
 DATASET_DIR = os.path.join(BASE_DIR, "vietnam_dataset", "Vietnam Traffic Sign.yolov11")
@@ -53,9 +78,8 @@ def download_dataset_using_roboflow():
         subprocess.check_call(["pip", "install", "roboflow"])
         import roboflow
 
-    # ĐIỀN API KEY CỦA BẠN VÀO ĐÂY (Lấy từ Roboflow Universe -> Account Settings)
-    # Ví dụ mẫu tải bộ dữ liệu 'Viet Nam Traffic Signs' nổi tiếng của tác giả Đào Văn Toàn:
-    ROBOFLOW_API_KEY = "unQ5X3w6JrWMK2Qfcrdx" 
+    # Read from environment variables (fallback to the previous public key if not configured)
+    ROBOFLOW_API_KEY = os.environ.get("ROBOFLOW_API_KEY", "unQ5X3w6JrWMK2Qfcrdx") 
     
     if ROBOFLOW_API_KEY == "YOUR_ROBOFLOW_API_KEY_HERE" or ROBOFLOW_API_KEY == "":
         print("\n" + "="*80)

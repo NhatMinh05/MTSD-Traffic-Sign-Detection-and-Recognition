@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import torch
 import shutil
+import threading
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +26,39 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 os.makedirs(TEMPLATES_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
+# Load .env file manually (dependency-free)
+ENV_PATH = os.path.join(BASE_DIR, ".env")
+if os.path.exists(ENV_PATH):
+    with open(ENV_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                parts = line.strip().split("=", 1)
+                if len(parts) == 2:
+                    os.environ[parts[0].strip()] = parts[1].strip().strip('"').strip("'")
+
+# Background thread to clean up stale files in static/temp
+def cleanup_stale_temp_files():
+    while True:
+        try:
+            now = time.time()
+            if os.path.exists(TEMP_DIR):
+                for filename in os.listdir(TEMP_DIR):
+                    file_path = os.path.join(TEMP_DIR, filename)
+                    # Delete files older than 10 minutes (600 seconds)
+                    if os.path.isfile(file_path) and (now - os.path.getmtime(file_path)) > 600:
+                        try:
+                            os.remove(file_path)
+                            print(f"[SYSTEM] Cleaned up stale temp file: {file_path}")
+                        except Exception:
+                            pass
+        except Exception as e:
+            print(f"[ERROR] Temp file cleanup background thread error: {e}")
+        time.sleep(300)  # Run every 5 minutes
+
+# Start the background thread
+cleanup_thread = threading.Thread(target=cleanup_stale_temp_files, daemon=True)
+cleanup_thread.start()
+
 app = FastAPI(title="MTSD YOLOv11 SAHI Florence-2 Web App")
 
 # Add CORS Middleware
@@ -39,12 +73,49 @@ app.add_middleware(
 # Jinja2 templates
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 
+def resolve_model_path(env_var: str, default_rel_path: str, fallback_abs_path: str) -> str:
+    """Helper to find model checkpoint at env var path, relative path, or absolute fallback."""
+    # 1. Check environment variable path
+    path = os.environ.get(env_var)
+    if path:
+        abs_path = os.path.abspath(os.path.join(BASE_DIR, path)) if not os.path.isabs(path) else path
+        if os.path.exists(abs_path):
+            return abs_path
+    
+    # 2. Check default relative path
+    abs_default_rel = os.path.abspath(os.path.join(BASE_DIR, default_rel_path))
+    if os.path.exists(abs_default_rel):
+        return abs_default_rel
+        
+    # 3. Check fallback absolute path
+    if os.path.exists(fallback_abs_path):
+        return fallback_abs_path
+        
+    # 4. Fall back to relative path (it might be downloaded automatically or fail gracefully)
+    return abs_default_rel
+
 # Configuration & Model Paths
 YOLO_PATHS = {
-    "yolov11n": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt",
-    "yolov10s": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov10s.pt",
-    "yolov8n": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov8n.pt",
-    "yolov11n_vietnam": r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\vietnam_finetune\best_finetunevn.onnx"
+    "yolov11n": resolve_model_path(
+        "YOLO_V11N_PATH", 
+        "data/checkpoint/checkpoint_yolo/best_yolov11n.pt", 
+        r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov11n.pt"
+    ),
+    "yolov10s": resolve_model_path(
+        "YOLO_V10S_PATH", 
+        "data/checkpoint/checkpoint_yolo/best_yolov10s.pt", 
+        r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov10s.pt"
+    ),
+    "yolov8n": resolve_model_path(
+        "YOLO_V8N_PATH", 
+        "data/checkpoint/checkpoint_yolo/best_yolov8n.pt", 
+        r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\train_yolov8_v10_v11\checkpoint_yolo\best_yolov8n.pt"
+    ),
+    "yolov11n_vietnam": resolve_model_path(
+        "YOLO_V11N_VIETNAM_PATH", 
+        "vietnam_finetune/best_finetunevn.onnx", 
+        r"D:\Project\Dự án Project\Dự án kì 5\DPL302m_Project_Main\data\R3_pipeline_main\vietnam_finetune\best_finetunevn.onnx"
+    )
 }
 FLORENCE_MODEL_PATH = "microsoft/Florence-2-base"  # Configurable target path
 
@@ -267,14 +338,19 @@ def mock_detection(img_shape) -> list:
         }
     ]
 
-def predict_standard(img, conf_threshold: float, model_name: str = "yolov11n") -> list:
-    """Run standard YOLO prediction on an image/frame."""
+def predict_standard(img, conf_threshold: float, model_name: str = "yolov11n", track: bool = False) -> list:
+    """Run standard YOLO prediction or tracking on an image/frame."""
     model = get_yolo_model(model_name)
     if model is None:
         return mock_detection(img.shape)
         
     try:
-        results = model(img, conf=conf_threshold, verbose=False)
+        if track:
+            # Persistent tracking across video stream frames
+            results = model.track(img, conf=conf_threshold, persist=True, verbose=False)
+        else:
+            results = model(img, conf=conf_threshold, verbose=False)
+            
         detections = []
         for r in results:
             boxes = r.boxes
@@ -285,11 +361,16 @@ def predict_standard(img, conf_threshold: float, model_name: str = "yolov11n") -
                 class_name = model.names[cls]
                 # Add Vietnamese name if available
                 class_name_vi = VIETNAM_SIGN_NAMES.get(class_name, class_name)
+                
+                # Extract track_id if available
+                track_id = int(box.id[0].cpu().numpy()) if box.id is not None else None
+                
                 detections.append({
                     "bbox": [int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])],
                     "confidence": conf,
                     "class_name": class_name,
                     "class_name_vi": class_name_vi,
+                    "track_id": track_id,
                     "ocr_text": None
                 })
         return detections
@@ -304,8 +385,8 @@ def predict_sahi_mode(img_path_or_numpy, conf_threshold: float, overlap_ratio: f
         return mock_detection(img.shape)
         
     try:
-        # Get or create cached SAHI model wrapper to avoid slow reloads on every frame
-        cache_key = (model_name, conf_threshold)
+        # Cache based on model_name only to avoid reloading weights and wasting GPU memory
+        cache_key = model_name
         if cache_key not in sahi_models_cache:
             path = YOLO_PATHS.get(model_name, YOLO_PATHS["yolov11n"])
             if not os.path.exists(path):
@@ -320,12 +401,14 @@ def predict_sahi_mode(img_path_or_numpy, conf_threshold: float, overlap_ratio: f
             )
             
         detection_model = sahi_models_cache[cache_key]
+        # Update threshold dynamically
+        detection_model.confidence_threshold = conf_threshold
         
         result = get_sliced_prediction(
             img_path_or_numpy,
             detection_model,
-            slice_height=1024,
-            slice_width=1024,
+            slice_height=320,
+            slice_width=320,
             overlap_height_ratio=overlap_ratio,
             overlap_width_ratio=overlap_ratio,
             verbose=0
@@ -342,6 +425,7 @@ def predict_sahi_mode(img_path_or_numpy, conf_threshold: float, overlap_ratio: f
                 "confidence": float(score),
                 "class_name": category_name,
                 "class_name_vi": class_name_vi,
+                "track_id": None,
                 "ocr_text": None
             })
         return detections
@@ -366,8 +450,12 @@ def draw_detections_on_frame(img, detections, use_vietnamese: bool = False) -> n
         # Label Text
         label = det.get("class_name_vi", det["class_name"]) if use_vietnamese else det["class_name"]
         conf = det["confidence"]
-        overlay_text = f"{label} ({conf:.2f})"
+        track_id = det.get("track_id")
         
+        overlay_text = f"{label} ({conf:.2f})"
+        if track_id is not None:
+            overlay_text = f"#{track_id} " + overlay_text
+            
         font = cv2.FONT_HERSHEY_DUPLEX
         font_scale = 0.5
         thickness = 1
@@ -380,7 +468,7 @@ def draw_detections_on_frame(img, detections, use_vietnamese: bool = False) -> n
         
     return img
 
-def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: bool = False) -> tuple:
+def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: bool = False, ocr_cache: dict = None) -> tuple:
     """Performs crop, Florence-2 VLM task on detections, draws bbox overlays and returns result image."""
     h, w = img.shape[:2]
     
@@ -390,24 +478,39 @@ def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: b
         xmin, ymin = max(0, xmin), max(0, ymin)
         xmax, ymax = min(w, xmax), min(h, ymax)
         
-        # 1. Run Florence-2 OCR on cropped region (Skip for video processing to boost speed)
+        track_id = det.get("track_id")
+        
+        # 1. OCR text mapping or VLM inference
         if det["ocr_text"] is None:
-            # Tối ưu hóa: Chỉ chạy OCR nếu nhãn biển báo có chứa từ khóa có văn bản/chữ viết
-            class_name_lower = det["class_name"].lower()
-            text_keywords = ["speed", "limit", "parking", "stop", "zone", "information", "direction", "other-sign", "destination", "route", "complementary", "guide"]
-            has_text = any(kw in class_name_lower for kw in text_keywords)
-            
-            if skip_ocr or not has_text:
-                det["ocr_text"] = ""
+            # Check cache first for track_id
+            cached_text = None
+            if ocr_cache is not None and track_id is not None:
+                cached_text = ocr_cache.get(track_id)
+                
+            if cached_text is not None:
+                det["ocr_text"] = cached_text
             else:
-                crop_img = img[ymin:ymax, xmin:xmax]
-                if crop_img.size > 0:
-                    ocr_text = run_florence_ocr(crop_img, vlm_mode)
-                    if not ocr_text:
-                        ocr_text = get_mock_ocr_text(det["class_name"])
-                    det["ocr_text"] = ocr_text
-                else:
+                # Tối ưu hóa: Chỉ chạy OCR nếu nhãn biển báo có chứa từ khóa có văn bản/chữ viết
+                class_name_lower = det["class_name"].lower()
+                text_keywords = ["speed", "limit", "parking", "stop", "zone", "information", "direction", "other-sign", "destination", "route", "complementary", "guide"]
+                vn_text_codes = ["p-127", "p-115", "s-509a", "p-106b", "p-245a"]
+                has_text = any(kw in class_name_lower for kw in text_keywords) or any(code in class_name_lower for code in vn_text_codes)
+                
+                if skip_ocr or not has_text:
                     det["ocr_text"] = ""
+                else:
+                    crop_img = img[ymin:ymax, xmin:xmax]
+                    if crop_img.size > 0:
+                        ocr_text = run_florence_ocr(crop_img, vlm_mode)
+                        if not ocr_text:
+                            ocr_text = get_mock_ocr_text(det["class_name"])
+                        det["ocr_text"] = ocr_text
+                        
+                        # Cache the result
+                        if ocr_cache is not None and track_id is not None:
+                            ocr_cache[track_id] = ocr_text
+                    else:
+                        det["ocr_text"] = ""
                 
         # 2. Draw Cyan Box
         cyan_color = (255, 230, 0)  # BGR representation of vibrant cyan/neon-blue
@@ -419,6 +522,8 @@ def process_image_and_draw(img, detections, vlm_mode: str = "<OCR>", skip_ocr: b
         ocr = det["ocr_text"]
         
         overlay_text = f"{label} ({conf:.2f})"
+        if track_id is not None:
+            overlay_text = f"#{track_id} " + overlay_text
         if ocr:
             overlay_text += f" | OCR: {ocr}"
             
@@ -450,16 +555,19 @@ async def get_available_models():
     """Return list of all models and their availability status."""
     models = []
     model_display_names = {
-        "yolov11n_vietnam": "Yolo v11 vn"
+        "yolov11n_vietnam": "Yolo v11 vn",
+        "yolov11n": "YOLOv11",
+        "yolov10s": "YOLOv10s",
+        "yolov8n": "YOLOv8"
     }
-    for model_id in ["yolov11n_vietnam"]:
+    for model_id in ["yolov11n_vietnam", "yolov11n", "yolov10s", "yolov8n"]:
         path = YOLO_PATHS.get(model_id)
-        if path:
-            models.append({
-                "id": model_id,
-                "name": model_display_names[model_id],
-                "available": os.path.exists(path)
-            })
+        available = os.path.exists(path) if path else False
+        models.append({
+            "id": model_id,
+            "name": model_display_names[model_id],
+            "available": available
+        })
     return JSONResponse({"models": models})
 
 @app.post("/process-image")
@@ -473,6 +581,7 @@ async def process_image(
     ocr_enabled: bool = Form(True)
 ):
     start_time = time.time()
+    input_path = ""
     try:
         # Save upload image locally
         file_ext = os.path.splitext(file.filename)[1] if file.filename else ".jpg"
@@ -485,20 +594,18 @@ async def process_image(
         # Read image with OpenCV
         img = cv2.imread(input_path)
         if img is None:
-            try:
-                os.remove(input_path)
-            except Exception:
-                pass
             raise HTTPException(status_code=400, detail="Uploaded file is not a valid image.")
             
-        # Detection
+        # Detection (Run in threadpool to avoid blocking FastAPI event loop)
         if sahi:
-            detections = predict_sahi_mode(input_path, conf_threshold, overlap_ratio, model_name)
+            detections = await asyncio.to_thread(predict_sahi_mode, input_path, conf_threshold, overlap_ratio, model_name)
         else:
-            detections = predict_standard(img, conf_threshold, model_name)
+            detections = await asyncio.to_thread(predict_standard, img, conf_threshold, model_name, False)
             
-        # Process OCR and Draw boxes
-        processed_img, final_detections = process_image_and_draw(img, detections, vlm_mode, skip_ocr=(not ocr_enabled))
+        # Process OCR and Draw boxes (Run in threadpool)
+        processed_img, final_detections = await asyncio.to_thread(
+            process_image_and_draw, img, detections, vlm_mode, (not ocr_enabled), None
+        )
         
         # Encode output image directly to Base64 in-memory
         is_webcam = (file.filename == "webcam_frame.jpg")
@@ -508,12 +615,6 @@ async def process_image(
             _, encoded_img = cv2.imencode(".png", processed_img)
             base64_str = base64.b64encode(encoded_img).decode("utf-8")
             result_url = f"data:image/png;base64,{base64_str}"
-            
-        # Clean up input image
-        try:
-            os.remove(input_path)
-        except Exception as e:
-            print(f"[WARNING] Failed to remove temp upload file {input_path}: {e}")
             
         duration = time.time() - start_time
         
@@ -528,6 +629,13 @@ async def process_image(
     except Exception as e:
         print(f"[ERROR] Image endpoint crashed: {e}")
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+    finally:
+        # Guaranteed cleanup of input file
+        if input_path and os.path.exists(input_path):
+            try:
+                os.remove(input_path)
+            except Exception as e:
+                print(f"[WARNING] Failed to remove temp upload file {input_path}: {e}")
 
 
 @app.post("/upload-video-for-stream")
@@ -554,6 +662,18 @@ async def upload_video_for_stream(file: UploadFile = File(...)):
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 
 
+# Video output storage for compiled processed videos (task_id -> file_path)
+stream_video_outputs = {}
+
+@app.get("/download-video/{task_id}")
+async def download_video(task_id: str):
+    """Serve the compiled processed video for download."""
+    video_path = stream_video_outputs.get(task_id)
+    if not video_path or not os.path.exists(video_path):
+        raise HTTPException(status_code=404, detail="Processed video file not found or expired.")
+    return FileResponse(video_path, media_type="video/mp4", filename=f"processed_{task_id}.mp4")
+
+
 @app.websocket("/ws/video-stream/{task_id}")
 async def websocket_video_stream(websocket: WebSocket, task_id: str):
     """WebSocket endpoint for real-time video streaming with YOLO detection."""
@@ -565,6 +685,7 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
     conf_threshold = float(params.get("conf_threshold", "0.25"))
     sahi_enabled = params.get("sahi", "false").lower() == "true"
     overlap_ratio = float(params.get("overlap_ratio", "0.2"))
+    ocr_enabled = params.get("ocr", "false").lower() == "true"
     
     is_vietnam_model = model_name == "yolov11n_vietnam"
     
@@ -576,7 +697,9 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
         return
     
     cap = None
+    output_video_writer = None
     stop_requested = False
+    ocr_cache = {}  # Cache OCR texts by Track ID to boost real-time FPS
     
     try:
         cap = cv2.VideoCapture(video_path)
@@ -594,6 +717,13 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
             total_frames = 1
         if fps <= 0:
             fps = 30.0
+            
+        # Set up VideoWriter to compile the annotated output video
+        output_filename = f"processed_video_{task_id}.mp4"
+        output_video_path = os.path.join(TEMP_DIR, output_filename)
+        # Using 'mp4v' codec (very compatible)
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        output_video_writer = cv2.VideoWriter(output_video_path, fourcc, fps, (width, height))
         
         print(f"[STREAM] Task {task_id}: {width}x{height} @ {fps:.1f} FPS | Frames: {total_frames} | Model: {model_name}")
         
@@ -654,9 +784,10 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
                 
                 if sahi_enabled:
                     frame_rgb = cv2.cvtColor(infer_frame, cv2.COLOR_BGR2RGB)
-                    detections = predict_sahi_mode(frame_rgb, conf_threshold, overlap_ratio, model_name)
+                    detections = await asyncio.to_thread(predict_sahi_mode, frame_rgb, conf_threshold, overlap_ratio, model_name)
                 else:
-                    detections = predict_standard(infer_frame, conf_threshold, model_name)
+                    # Enable persistent tracking!
+                    detections = await asyncio.to_thread(predict_standard, infer_frame, conf_threshold, model_name, True)
                 
                 # Scale bboxes back to original resolution
                 if scale_factor < 1.0:
@@ -669,19 +800,28 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
                 # Track unique detections
                 for det in detections:
                     cn = det["class_name"]
+                    ocr_val = det.get("ocr_text", "")
                     if cn not in unique_detections_tracker:
                         unique_detections_tracker[cn] = {
                             "count": 1,
                             "max_confidence": det["confidence"],
-                            "class_name_vi": det.get("class_name_vi", cn)
+                            "class_name_vi": det.get("class_name_vi", cn),
+                            "ocr_text": ocr_val
                         }
                     else:
                         unique_detections_tracker[cn]["count"] += 1
                         if det["confidence"] > unique_detections_tracker[cn]["max_confidence"]:
                             unique_detections_tracker[cn]["max_confidence"] = det["confidence"]
+                        if ocr_val:
+                            unique_detections_tracker[cn]["ocr_text"] = ocr_val
                 
-                # Draw detections on frame
-                annotated_frame = draw_detections_on_frame(frame.copy(), detections, use_vietnamese=is_vietnam_model)
+                # Draw detections on frame (with optional OCR caching)
+                if ocr_enabled:
+                    annotated_frame, detections = await asyncio.to_thread(
+                        process_image_and_draw, frame.copy(), detections, "<OCR>", False, ocr_cache
+                    )
+                else:
+                    annotated_frame = await asyncio.to_thread(draw_detections_on_frame, frame.copy(), detections, is_vietnam_model)
                 
                 # Encode frame as JPEG base64
                 encode_params = [cv2.IMWRITE_JPEG_QUALITY, 70]
@@ -700,7 +840,8 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
                         "class_name": d["class_name"],
                         "class_name_vi": d.get("class_name_vi", d["class_name"]),
                         "confidence": round(d["confidence"], 3),
-                        "bbox": d["bbox"]
+                        "bbox": d["bbox"],
+                        "ocr_text": d.get("ocr_text", "")
                     } for d in detections],
                     "frame_idx": frame_idx,
                     "total_frames": total_frames,
@@ -709,9 +850,29 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
                 
                 # Small yield to allow stop messages to be processed
                 await asyncio.sleep(0.001)
+            else:
+                # Interpolate skipped frames with last known detections to keep output video consistent
+                if last_detections:
+                    if ocr_enabled:
+                        annotated_frame, _ = await asyncio.to_thread(
+                            process_image_and_draw, frame.copy(), last_detections, "<OCR>", True, ocr_cache
+                        )
+                    else:
+                        annotated_frame = await asyncio.to_thread(draw_detections_on_frame, frame.copy(), last_detections, is_vietnam_model)
+                else:
+                    annotated_frame = frame
+            
+            # Write annotated frame tocompiled video file
+            if output_video_writer is not None:
+                output_video_writer.write(annotated_frame)
             
             frame_idx += 1
         
+        # Release the output video compiler
+        if output_video_writer is not None:
+            output_video_writer.release()
+            stream_video_outputs[task_id] = output_video_path
+            
         # Send completion message
         processing_time = time.time() - start_time
         unique_list = []
@@ -727,7 +888,8 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
                 "class_name_vi": info["class_name_vi"],
                 "confidence": round(info["max_confidence"], 3),
                 "count": info["count"],
-                "category": category
+                "category": category,
+                "ocr_text": info.get("ocr_text", "")
             })
         
         await websocket.send_json({
@@ -736,7 +898,8 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
             "processing_time": round(processing_time, 2),
             "total_frames_processed": frame_idx,
             "unique_detections": unique_list,
-            "stopped": stop_requested
+            "stopped": stop_requested,
+            "download_url": f"/download-video/{task_id}"  # Return the video download endpoint!
         })
         
         print(f"[STREAM] Task {task_id}: Completed in {processing_time:.2f}s | Frames: {frame_idx} | Detections: {total_detections}")
@@ -752,13 +915,18 @@ async def websocket_video_stream(websocket: WebSocket, task_id: str):
     finally:
         if cap is not None:
             cap.release()
-        # Clean up temp video file
+        if output_video_writer is not None:
+            try:
+                output_video_writer.release()
+            except Exception:
+                pass
+        # Clean up temp input video file
         try:
             if video_path and os.path.exists(video_path):
                 os.remove(video_path)
-                print(f"[STREAM] Cleaned up temp video: {video_path}")
+                print(f"[STREAM] Cleaned up temp input video: {video_path}")
         except Exception as e:
-            print(f"[WARNING] Failed to remove temp video {video_path}: {e}")
+            print(f"[WARNING] Failed to remove temp input video {video_path}: {e}")
         # Remove from tracker
         stream_video_files.pop(task_id, None)
         try:

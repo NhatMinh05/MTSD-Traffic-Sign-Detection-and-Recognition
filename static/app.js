@@ -331,7 +331,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 model_name: modelSelect.value,
                 conf_threshold: confSlider.value,
                 sahi: sahiToggle.checked.toString(),
-                overlap_ratio: overlapSlider.value
+                overlap_ratio: overlapSlider.value,
+                ocr: ocrToggle.checked.toString()
             });
             const wsUrl = `${wsProtocol}//${window.location.host}/ws/video-stream/${taskId}?${wsParams}`;
 
@@ -381,12 +382,16 @@ document.addEventListener('DOMContentLoaded', () => {
                                 class_name: det.class_name,
                                 class_name_vi: det.class_name_vi || det.class_name,
                                 confidence: det.confidence,
-                                count: 1
+                                count: 1,
+                                ocr_text: det.ocr_text || '—'
                             };
                         } else {
                             uniqueDetectionsMap[key].count++;
                             if (det.confidence > uniqueDetectionsMap[key].confidence) {
                                 uniqueDetectionsMap[key].confidence = det.confidence;
+                            }
+                            if (det.ocr_text && det.ocr_text !== '—') {
+                                uniqueDetectionsMap[key].ocr_text = det.ocr_text;
                             }
                         }
                     });
@@ -408,6 +413,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     // Update table with final unique detections from server
                     if (msg.unique_detections && msg.unique_detections.length > 0) {
                         updateDetectionsTableFromStream(msg.unique_detections);
+                    }
+
+                    // Set result download URL for the compiled video
+                    if (msg.download_url) {
+                        resultDownloadUrl = msg.download_url;
                     }
 
                     actionPanel.classList.remove('hidden');
@@ -601,13 +611,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const displayName = det.class_name_vi || det.class_name;
             const category = getVietnamCategory(det.class_name);
             const countBadge = det.count > 1 ? ` <span class="badge">x${det.count}</span>` : '';
+            const ocr = det.ocr_text || '—';
             
             html += `
                 <tr>
                     <td class="class-cell">${displayName}${countBadge}</td>
                     <td>${category}</td>
                     <td class="conf-cell">${(det.confidence * 100).toFixed(1)}%</td>
-                    <td class="ocr-cell">—</td>
+                    <td class="ocr-cell">${ocr}</td>
                 </tr>
             `;
         });
@@ -628,13 +639,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const displayName = det.class_name_vi || det.class_name;
             const category = det.category || getVietnamCategory(det.class_name);
             const countBadge = det.count > 1 ? ` <span class="badge">x${det.count}</span>` : '';
+            const ocr = det.ocr_text || '—';
             
             html += `
                 <tr>
                     <td class="class-cell">${displayName}${countBadge}</td>
                     <td>${category}</td>
                     <td class="conf-cell">${(det.confidence * 100).toFixed(1)}%</td>
-                    <td class="ocr-cell">—</td>
+                    <td class="ocr-cell">${ocr}</td>
                 </tr>
             `;
         });
